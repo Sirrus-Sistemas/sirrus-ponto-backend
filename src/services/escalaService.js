@@ -10,6 +10,15 @@ const CICLOS = {
   '12x24x12x36':  [1, 0, 1, 0, 0],                // 5 dias
 };
 
+// "Dias pares"/"dias ímpares": usado pra uma mesma lotação ter parte dos
+// funcionários trabalhando nos dias pares do mês e o restante nos ímpares
+// (ex.: dia 2, 4, 6... vs dia 1, 3, 5...). Diferente de CICLOS acima, não é
+// um padrão que repete a partir de uma data âncora — é o dia-do-mês em si,
+// então não alterna estritamente nas trocas de mês com 31 dias (dia 31 e
+// dia 1 do mês seguinte são os dois ímpares). O valor é o resto (dia % 2)
+// que conta como dia de trabalho.
+const PARIDADE = { pares: 0, impares: 1 };
+
 /**
  * Retorna array de objetos { data, tipo, ...horários } para o período.
  * Não persiste nada — usado para preview e salvar.
@@ -25,21 +34,28 @@ export function gerarDias({
   entrada4, saida4,
   fimNoturno,
 }) {
-  const ciclo = CICLOS[tipoCiclo];
-  if (!ciclo) throw new Error(`Tipo de ciclo inválido: ${tipoCiclo}`);
+  const paridade = PARIDADE[tipoCiclo];
+  const ciclo = paridade === undefined ? CICLOS[tipoCiclo] : null;
+  if (paridade === undefined && !ciclo) throw new Error(`Tipo de ciclo inválido: ${tipoCiclo}`);
 
   const msPerDay = 86400000;
-  const d0 = toDate(inicioCiclo).getTime();
+  const d0 = paridade === undefined ? toDate(inicioCiclo).getTime() : null;
   const fim = toDate(dataFim).getTime();
   const dias = [];
 
   for (let t = toDate(dataInicio).getTime(); t <= fim; t += msPerDay) {
-    const diffDays = Math.round((t - d0) / msPerDay);
-    const pos = ((diffDays % ciclo.length) + ciclo.length) % ciclo.length;
-    const ehTrabalho = ciclo[pos] === 1;
+    const dataAtual = new Date(t);
+    let ehTrabalho;
+    if (paridade !== undefined) {
+      ehTrabalho = (dataAtual.getDate() % 2) === paridade;
+    } else {
+      const diffDays = Math.round((t - d0) / msPerDay);
+      const pos = ((diffDays % ciclo.length) + ciclo.length) % ciclo.length;
+      ehTrabalho = ciclo[pos] === 1;
+    }
 
     const dia = {
-      data: toIsoDate(new Date(t)),
+      data: toIsoDate(dataAtual),
       tipo: ehTrabalho ? 'trabalho' : 'folga',
       entrada1: ehTrabalho ? (entrada1 || null) : null,
       saida1:   ehTrabalho ? (saida1   || null) : null,
