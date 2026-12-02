@@ -12,6 +12,37 @@ import { EspelhoPontoService } from './espelhoPontoService.js';
 export async function fecharMesBancoHoras(funcionarioId, empresaId, ano, mes, createdBy) {
   const mesReferencia = `${ano}-${String(mes).padStart(2, '0')}`;
 
+  // Admissão depois do mês a fechar: não existia contrato nesse período, então
+  // não há o que fechar — sem essa checagem, "fechar mês de todos" calculava
+  // (e gravava) um fechamento sem sentido pra quem ainda nem tinha sido
+  // contratado (ex.: ficha cheia de ocorrência "sem registro" virando crédito).
+  const [func] = await query(
+    "SELECT DATE_FORMAT(data_admissao, '%Y-%m') AS data_admissao FROM funcionarios WHERE id = ?",
+    [funcionarioId],
+  );
+  if (func?.data_admissao) {
+    const admissao = func.data_admissao; // já vem 'YYYY-MM'
+    if (admissao > mesReferencia) {
+      const err = new Error(`Funcionário admitido em ${admissao}, depois do mês ${mesReferencia} — não há o que fechar.`);
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+
+  // Fechar fora de ordem (ex.: setembro depois de outubro já fechado) deixa o
+  // "saldo anterior" gravado no mês posterior permanentemente desatualizado,
+  // porque ele foi calculado antes deste mês existir no banco_horas — e isso
+  // não se autocorrige depois. Em vez de deixar isso acontecer silenciosamente,
+  // recusa e pede pra fechar primeiro o(s) mês(es) que ficaram pra trás.
+  const ultimoFechado = await BancoHorasRepository.ultimoMesFechado(funcionarioId);
+  if (ultimoFechado && ultimoFechado > mesReferencia) {
+    const err = new Error(
+      `O mês ${ultimoFechado} já foi fechado para este funcionário — feche ${mesReferencia} antes de ${ultimoFechado}, nunca depois, ou o saldo anterior do mês mais novo fica desatualizado.`,
+    );
+    err.statusCode = 422;
+    throw err;
+  }
+
   const jaFechados = await BancoHorasRepository.tiposJaFechados(funcionarioId, mesReferencia);
 
   const espelho = await EspelhoPontoService.buildEspelho(funcionarioId, empresaId, ano, mes);
@@ -63,8 +94,13 @@ export async function fecharMesBancoHoras(funcionarioId, empresaId, ano, mes, cr
 export async function fecharMesTodosFuncionarios(empresaId, ano, mes, createdBy, { filialId, lotacaoId } = {}) {
   const mesReferencia = `${ano}-${String(mes).padStart(2, '0')}`;
 
-  const condicoes = ['empresa_id = ?', 'ativo = 1', 'usa_banco_horas = 1'];
-  const params = [empresaId];
+  // Quem foi admitido depois do mês a fechar nem entra na lista — ver o
+  // porquê no guard equivalente dentro de fecharMesBancoHoras.
+  const condicoes = [
+    'empresa_id = ?', 'ativo = 1', 'usa_banco_horas = 1',
+    "(data_admissao IS NULL OR DATE_FORMAT(data_admissao, '%Y-%m') <= ?)",
+  ];
+  const params = [empresaId, mesReferencia];
   if (filialId) { condicoes.push('filial_id = ?'); params.push(filialId); }
   if (lotacaoId) { condicoes.push('lotacao_id = ?'); params.push(lotacaoId); }
   const funcionarios = await query(

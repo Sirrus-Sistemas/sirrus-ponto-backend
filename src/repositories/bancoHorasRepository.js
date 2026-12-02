@@ -177,4 +177,20 @@ export const BancoHorasRepository = {
     );
     return rows.map((r) => r.tipo_hora);
   },
+
+  /**
+   * Mês mais recente (mes_referencia) já fechado pra este funcionário, ou
+   * null se nenhum. Usado pra recusar fechar um mês fora de ordem — fechar
+   * um mês ANTERIOR a este depois que ele já foi fechado deixa o saldo
+   * "anterior" gravado no mês posterior permanentemente desatualizado
+   * (buildEspelho soma por mes_referencia, não por ordem de inserção).
+   */
+  async ultimoMesFechado(funcionarioId) {
+    const [row] = await query(
+      `SELECT MAX(mes_referencia) AS mes FROM banco_horas
+        WHERE funcionario_id = ? AND origem = 'fechamento_mensal'`,
+      [funcionarioId],
+    );
+    return row?.mes || null;
+  },
 };
