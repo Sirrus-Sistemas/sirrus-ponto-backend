@@ -1007,6 +1007,45 @@ export async function listarHistoricoAprovacao(filialId, dataInicio, dataFim, lo
     .sort((a, b) => a.data_hora_utc.localeCompare(b.data_hora_utc));
 }
 
+const ERROS_DE_LOCK = new Set(['ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT']);
+
+/** Repete a operação quando o MySQL aborta por deadlock/espera de lock (até 3 tentativas). */
+async function _comRetentativaDeLock(fn, tentativas = 3) {
+  for (let n = 1; ; n++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (!ERROS_DE_LOCK.has(e?.code) || n >= tentativas) throw e;
+      await new Promise((r) => setTimeout(r, 100 * n + Math.floor(Math.random() * 100)));
+    }
+  }
+}
+
+/**
+ * Traduz a falha de uma batida em algo que o próprio usuário consiga resolver,
+ * sem detalhe técnico (o erro original fica no log do servidor).
+ */
+function _mensagemErroDecisao(e, status) {
+  const acao = status === 'C' ? 'aprovar' : 'negar';
+  const msg = String(e?.message ?? '');
+  if (ERROS_DE_LOCK.has(e?.code) || /deadlock|lock wait timeout/i.test(msg)) {
+    return `O sistema estava ocupado gravando outras batidas deste funcionário. Clique em ${acao} novamente nesta batida.`;
+  }
+  if (/^O dia .* está bloqueado/.test(msg)) return msg;
+  const mobile = msg.match(/^Mobile API (\d+)/);
+  if (mobile) {
+    const code = Number(mobile[1]);
+    if (code === 404) return 'Esta batida não foi encontrada no Ponto Mobile — pode ter sido excluída ou já decidida por outra pessoa. Atualize a lista.';
+    if (code === 429) return `O Ponto Mobile recebeu muitas solicitações ao mesmo tempo. Aguarde um minuto e clique em ${acao} novamente.`;
+    if (code >= 500) return `O Ponto Mobile está indisponível no momento. Tente ${acao} novamente em alguns minutos.`;
+    return `O Ponto Mobile recusou a operação. Tente ${acao} novamente; se persistir, contate o suporte.`;
+  }
+  if (/fetch failed|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|network/i.test(msg)) {
+    return `Não foi possível comunicar com o Ponto Mobile. Verifique a conexão e tente ${acao} novamente.`;
+  }
+  return `Não foi possível ${acao} esta batida. Tente novamente; se persistir, contate o suporte.`;
+}
+
 /**
  * Aprova ('C') ou nega ('N') uma ou mais batidas pendentes: atualiza o status na API
  * PontoMobile (mesmo endpoint usado pelo Delphi) e, se aprovada, insere em marcacoes.
@@ -1051,37 +1090,56 @@ export async function decidirMarcacoesMobile({ itens, status, adminFuncionarioId
 
   let processados = 0;
   const erros = [];
-  // Lotes grandes demoram o suficiente pra estourar o timeout do proxy
-  // (nginx) na frente do backend antes de terminar — o navegador mostra
-  // erro mesmo com o processamento terminando certinho do outro lado.
-  // Mais concorrência reduz o tempo total; ainda assim o nginx precisa de
-  // um proxy_read_timeout maior pra cobrir lotes bem grandes.
+
+  // Batidas do MESMO funcionário são processadas uma de cada vez: inserir
+  // várias dele em paralelo fazia o MySQL travar a mesma faixa do índice
+  // (funcionario_id, data_hora) em transações concorrentes e abortar com
+  // "Deadlock found when trying to get lock" — por isso aprovar uma por uma
+  // funcionava e "Aprovar selecionados" não. Funcionários diferentes seguem
+  // em paralelo, pra lotes grandes não estourarem o timeout do proxy (nginx).
+  const porFuncionario = new Map();
+  for (const item of itens) {
+    const lista = porFuncionario.get(item.funcionario_id) ?? [];
+    lista.push(item);
+    porFuncionario.set(item.funcionario_id, lista);
+  }
+  const filas = [...porFuncionario.values()];
   const CONCURRENCY = 10;
 
-  for (let i = 0; i < itens.length; i += CONCURRENCY) {
-    const lote = itens.slice(i, i + CONCURRENCY);
-    const resultados = await Promise.allSettled(lote.map(async (item) => {
-      await _request('PUT', `/admin/marcacoes/${item.mobile_id}/status`, { status, avaliador_id: avaliadorId });
+  const decidirItem = async (item) => {
+    if (status === 'C') {
+      const diaRef = _diaReferencia(item.data_hora_utc, funcFusos.get(item.funcionario_id));
+      if (bloqueados.has(`${item.funcionario_id}-${diaRef}`)) {
+        throw new Error(`O dia ${diaRef.split('-').reverse().join('/')} está bloqueado para edição na ficha de ponto. Desbloqueie o dia e aprove esta batida novamente.`);
+      }
+      // Grava local ANTES de confirmar no mobile: se a gravação falhar, a
+      // batida continua pendente lá e basta aprovar de novo (o insert é
+      // idempotente). Na ordem inversa ela ficava aprovada no mobile sem
+      // entrar na ficha.
+      await _comRetentativaDeLock(() => _inserirMarcacaoMobile({
+        funcionarioId: item.funcionario_id,
+        dataHoraUtc: item.data_hora_utc,
+        tipo: 'online',
+        observacao: item.observacao,
+        mobileRefId: item.mobile_id,
+      }));
+    }
+    await _request('PUT', `/admin/marcacoes/${item.mobile_id}/status`, { status, avaliador_id: avaliadorId });
+  };
 
-      if (status === 'C') {
-        const diaRef = _diaReferencia(item.data_hora_utc, funcFusos.get(item.funcionario_id));
-        if (bloqueados.has(`${item.funcionario_id}-${diaRef}`)) {
-          throw new Error('Dia bloqueado — batida não inserida em marcações');
+  for (let i = 0; i < filas.length; i += CONCURRENCY) {
+    const grupo = filas.slice(i, i + CONCURRENCY);
+    await Promise.all(grupo.map(async (fila) => {
+      for (const item of fila) {
+        try {
+          await decidirItem(item);
+          processados++;
+        } catch (e) {
+          console.error(`[decidirMarcacoesMobile] mobile_id=${item.mobile_id}:`, e.message);
+          erros.push({ mobile_id: item.mobile_id, error: _mensagemErroDecisao(e, status) });
         }
-        const tipo = 'online';
-        await _inserirMarcacaoMobile({
-          funcionarioId: item.funcionario_id,
-          dataHoraUtc: item.data_hora_utc,
-          tipo,
-          observacao: item.observacao,
-          mobileRefId: item.mobile_id,
-        });
       }
     }));
-    resultados.forEach((r, idx) => {
-      if (r.status === 'fulfilled') processados++;
-      else erros.push({ mobile_id: lote[idx].mobile_id, error: r.reason?.message });
-    });
   }
 
   return { processados, erros };
