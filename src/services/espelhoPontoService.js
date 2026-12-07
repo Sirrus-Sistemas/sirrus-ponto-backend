@@ -721,7 +721,16 @@ export const EspelhoPontoService = {
       // Batida desconsiderada (relógio/app — não pode ser apagada) fica fora de
       // todo o cálculo e do tratamento; só volta separada no payload para a
       // coluna "Marcações REP" do espelho e para poder ser reconsiderada.
-      const raw = doDia.filter((r) => Number(r.desconsiderada) !== 1);
+      // Ordena pela hora VERDADEIRA de cada batida, não pelo data_hora cru do
+      // banco: 'rep' grava hora local pura e online/manual/geo gravam UTC (ver
+      // ajustarBatidaParaFronteira). Na ordem crua, uma batida web às 12:16
+      // local (16:16 UTC) caía depois de uma rep às 13:58 — a ordem dos pares
+      // virava 07:59–13:58 / 12:16–18:42 no cálculo de pares sequenciais e na
+      // Jornada Realizada (ex.: 12:25 trabalhadas, 04:25 de extra falso), até
+      // alguém reorganizar as batidas à mão na manutenção.
+      const raw = doDia
+        .filter((r) => Number(r.desconsiderada) !== 1)
+        .sort((a, b) => ajustarBatidaParaFronteira(a, tzOffsetMs) - ajustarBatidaParaFronteira(b, tzOffsetMs));
       const desconsideradas = doDia
         .filter((r) => Number(r.desconsiderada) === 1)
         .map((r) => ({
