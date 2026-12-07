@@ -634,12 +634,17 @@ export const EspelhoPontoService = {
     // vale tanto pro relatório quanto pra ficha de ponto, já que os dois
     // consomem este mesmo cálculo.
     const naoCalcularExtrasDebito = Number(lotacao?.nao_calcular_extras_debito) === 1;
-    // Falta integral (sem nenhuma batida) já gera o débito certo hoje (ver
-    // abaixo) — esta flag só decide se o dia conta como 'falta' (ficha,
-    // relatórios, dashboard) ou fica 'presente' com débito, igual meia falta
-    // já é tratada. O MTE/eSocial usa `ausencia_nao_justificada`, não o
+    // Falta integral (sem nenhuma batida): com esta flag o dia deixa de contar
+    // como 'falta' (ficha, relatórios, dashboard) e fica 'presente' com débito
+    // da jornada, igual meia falta já é tratada. O MTE/eSocial usa `ausencia_nao_justificada`, não o
     // status exibido, então continua registrando certo independente disso.
     const faltaViraDebito = Number(lotacao?.converter_falta_folha_ponto) === 1;
+    // Falta integral NÃO debita horas por padrão: o dia é descontado em folha
+    // como falta, e debitar também as horas da jornada descontava duas vezes.
+    // Débito de horas por falta só com acordo da empresa — via ocorrência de
+    // débito lançada no dia, ou ligando um dos parâmetros de conversão da
+    // lotação (folha do ponto ou banco de horas).
+    const faltaDebitaHoras = faltaViraDebito || Number(lotacao?.converter_falta_banco_horas) === 1;
 
     const usaEscala = Number(funcionario?.usa_escala) === 1;
 
@@ -994,6 +999,9 @@ export const EspelhoPontoService = {
             // Zero out saldo when within configured tolerance
             if (raw < 0 && Math.abs(raw) <= toleranciaAtraso) raw = 0;
             if (raw > 0 && raw <= toleranciaExtra) raw = 0;
+            // Falta integral sem ocorrência: conta só como dia de falta (desconto
+            // em folha), sem débito de horas — ver faltaDebitaHoras.
+            if (ausenciaNaoJustificada && !faltaDebitaHoras) raw = 0;
             saldo_minutos = raw;
             saldoMes += saldo_minutos;
           }

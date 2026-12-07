@@ -129,7 +129,10 @@ export function gerarACJEF(ctx) {
       // 2 = subtrair) e não para faltas. Sem banco: débito vira falta/atraso.
       const saldo = d.saldo_minutos ?? 0;
       const banco = Number(f.usa_banco_horas) === 1;
-      const faltas = !banco && saldo < 0 ? -saldo : 0;
+      // Falta integral sem débito de horas (padrão da lotação): o saldo do dia
+      // fica 0, mas a ausência continua sendo falta da jornada inteira aqui.
+      const faltaIntegralSemDebito = d.ausencia_nao_justificada && saldo === 0 ? (d.minutos_previstos ?? 0) : 0;
+      const faltas = faltaIntegralSemDebito || (!banco && saldo < 0 ? -saldo : 0);
       const sinal = banco && saldo < 0 ? '2' : '1';
       const compensar = banco ? Math.abs(saldo) : 0;
 
