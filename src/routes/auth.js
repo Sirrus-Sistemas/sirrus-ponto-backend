@@ -251,6 +251,12 @@ export default async function authRoutes(fastify) {
     const empresaId = request.body.empresa_id;
     const empresa = await EmpresaRepository.findById(empresaId);
     if (!empresa) return reply.code(404).send({ message: 'Empresa não encontrada.' });
+    // Empresa marcada para não aceitar o login de suporte (CPF + senha diária)
+    // — ex.: a própria Sirrus Sistemas, onde esse acesso virou porta para
+    // técnico mexer na própria folha como admin. Ver suporteService.js.
+    if (empresa.bloquear_suporte_tecnico) {
+      return reply.code(403).send({ message: 'Acesso de suporte não disponível para esta empresa.' });
+    }
     await checkLicenca(empresa.cnpj, request.log);
 
     const funcionarioId = await garantirFuncionarioSuporte(empresaId);

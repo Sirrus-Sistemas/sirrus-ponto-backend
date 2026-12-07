@@ -60,7 +60,7 @@ export async function buscarEmpresas(busca) {
   }
   return query(
     `SELECT e.id, e.razao_social, e.nome_fantasia, e.cnpj, e.ativa
-       FROM empresas e${filtro}
+       FROM empresas e${filtro}${filtro ? ' AND' : ' WHERE'} e.bloquear_suporte_tecnico = 0
       ORDER BY e.ativa DESC, e.razao_social
       LIMIT 50`,
     params,
