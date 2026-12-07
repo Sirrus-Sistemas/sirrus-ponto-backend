@@ -2,7 +2,7 @@ import { authenticate, authorize, empresaScope } from '../middlewares/auth.js';
 import { paginatedResponse, parsePagination, successResponse } from '../utils/helpers.js';
 import { documentoInvalido } from '../utils/cpf.js';
 import { RelogioRepository } from '../repositories/relogioRepository.js';
-import { RelogioSyncRepository } from '../repositories/relogioSyncRepository.js';
+import { RelogioSyncRepository, deveEstarNoRelogio } from '../repositories/relogioSyncRepository.js';
 import { RelogioMarcacaoRepository } from '../repositories/relogioMarcacaoRepository.js';
 import { FuncionarioRepository } from '../repositories/funcionarioRepository.js';
 import { parseAfd, chaveParaModelo } from '../utils/afdParser.js';
@@ -447,6 +447,17 @@ export default async function relogiosRoutes(fastify) {
 
     const relogio = await RelogioRepository.findById(Number(relogio_id), request.empresaId);
     if (!relogio) return reply.code(404).send({ message: 'Relógio não encontrado.' });
+
+    if (operacao !== 'excluir') {
+      const func = await FuncionarioRepository.findById(Number(funcionario_id));
+      if (!func || Number(func.empresa_id) !== Number(request.empresaId)) {
+        return reply.code(404).send({ message: 'Funcionário não encontrado.' });
+      }
+      if (!deveEstarNoRelogio(func)) {
+        const motivo = Number(func.ativo) !== 1 ? 'está inativo' : 'está marcado como "não bate ponto"';
+        return reply.code(422).send({ message: `${func.nome} ${motivo} e por isso não é enviado ao relógio. Para enviá-lo, ajuste o cadastro do funcionário.` });
+      }
+    }
 
     await RelogioSyncRepository.enqueue(Number(relogio_id), Number(funcionario_id), operacao);
     return successResponse(null, 'Funcionário adicionado à fila.');

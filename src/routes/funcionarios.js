@@ -223,7 +223,7 @@ export default async function funcionarioRoutes(fastify) {
     const id = await FuncionarioRepository.create(data);
     await UsuarioRepository.insertForFuncionario(id, cpfDigits, data.senha_hash);
 
-    RelogioSyncRepository.enqueueForAllRelogios(data.empresa_id, id, 'inserir').catch(() => {});
+    RelogioSyncRepository.enfileirarConformeCadastro(data.empresa_id, id).catch(() => {});
 
     // Reconcilia marcações que já tinham chegado do relógio antes deste
     // funcionário existir no sistema (relógio antigo com histórico prévio,
@@ -336,7 +336,7 @@ export default async function funcionarioRoutes(fastify) {
       }
     }
 
-    RelogioSyncRepository.enqueueForAllRelogios(request.empresaId, Number(request.params.id), 'atualizar').catch(() => {});
+    RelogioSyncRepository.enfileirarConformeCadastro(request.empresaId, Number(request.params.id), func).catch(() => {});
 
     const updated = await FuncionarioRepository.findById(request.params.id);
     delete updated.senha_hash;

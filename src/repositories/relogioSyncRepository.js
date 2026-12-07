@@ -1,5 +1,17 @@
 import { query, transaction } from '../config/database.js';
 
+// Só funcionário ativo que bate ponto fica no relógio. Inativo ou "não bate
+// ponto" (controla_ponto = 0, que normalmente nem tem PIS) não tem por que
+// ser cadastrado/atualizado no equipamento — antes toda edição do cadastro
+// enfileirava 'atualizar' pra todo mundo, e o relógio respondia "Usuário não
+// encontrado" / "sem pis cadastrado", enchendo a Comunicação de erros falsos.
+// 'excluir' é a exceção: tirar alguém do relógio vale em qualquer situação.
+const ITEM_VALIDO_SQL = "(f.operacao = 'excluir' OR (func.ativo = 1 AND func.controla_ponto = 1))";
+
+export function deveEstarNoRelogio(funcionario) {
+  return Number(funcionario?.ativo) === 1 && Number(funcionario?.controla_ponto) === 1;
+}
+
 export const RelogioSyncRepository = {
   async enqueue(relogioId, funcionarioId, operacao) {
     await query(
@@ -26,6 +38,29 @@ export const RelogioSyncRepository = {
     return relogios.length;
   },
 
+  /**
+   * Enfileira o funcionário nos relógios da empresa conforme o cadastro
+   * atual. `anterior` é o cadastro antes da edição (null num cadastro novo):
+   * quem acabou de passar a bater ponto (ou foi reativado) vai como 'inserir',
+   * porque ainda não existe no relógio — o sistema de coleta já cai pra
+   * atualização sozinho se ele existir. Quem não deve estar no relógio não é
+   * enfileirado, e itens antigos dele que ainda não foram enviados são
+   * descartados por estarem obsoletos.
+   */
+  async enfileirarConformeCadastro(empresaId, funcionarioId, anterior = null) {
+    const [atual] = await query('SELECT ativo, controla_ponto FROM funcionarios WHERE id = ?', [funcionarioId]);
+    if (!deveEstarNoRelogio(atual)) {
+      await query(
+        `DELETE FROM relogio_sync_fila
+          WHERE funcionario_id = ? AND operacao <> 'excluir' AND status IN ('pendente', 'erro')`,
+        [funcionarioId],
+      );
+      return 0;
+    }
+    const operacao = anterior && deveEstarNoRelogio(anterior) ? 'atualizar' : 'inserir';
+    return this.enqueueForAllRelogios(empresaId, funcionarioId, operacao);
+  },
+
   // Para o sistema de coleta local
   //
   // LIMIT é interpolado direto na SQL, não parametrizado: o mysql2 falha
@@ -40,7 +75,7 @@ export const RelogioSyncRepository = {
               func.nome, func.cpf, func.pis, func.ativo
        FROM relogio_sync_fila f
        JOIN funcionarios func ON func.id = f.funcionario_id
-       WHERE f.relogio_id = ? AND f.status = 'pendente'
+       WHERE f.relogio_id = ? AND f.status = 'pendente' AND ${ITEM_VALIDO_SQL}
        ORDER BY f.criado_em
        LIMIT ${limiteSeguro}`,
       [relogioId],
@@ -61,7 +96,7 @@ export const RelogioSyncRepository = {
 
   // Para o frontend
   async findByRelogio(relogioId, { status, search } = {}) {
-    const conditions = ['f.relogio_id = ?'];
+    const conditions = ['f.relogio_id = ?', ITEM_VALIDO_SQL];
     const params = [relogioId];
     if (status) { conditions.push('f.status = ?'); params.push(status); }
     if (search) { conditions.push('func.nome LIKE ?'); params.push(`%${search}%`); }
@@ -91,7 +126,8 @@ export const RelogioSyncRepository = {
               SUM(f.status = 'erro')     AS total_erro
        FROM relogio_sync_fila f
        JOIN relogios_ponto r ON r.id = f.relogio_id
-       WHERE r.empresa_id = ?
+       JOIN funcionarios func ON func.id = f.funcionario_id
+       WHERE r.empresa_id = ? AND ${ITEM_VALIDO_SQL}
        GROUP BY f.relogio_id`,
       [empresaId],
     );
@@ -99,9 +135,10 @@ export const RelogioSyncRepository = {
 
   async retryErrors(relogioId) {
     const result = await query(
-      `UPDATE relogio_sync_fila
-       SET status = 'pendente', erro_msg = NULL, processado_em = NULL
-       WHERE relogio_id = ? AND status = 'erro'`,
+      `UPDATE relogio_sync_fila f
+       JOIN funcionarios func ON func.id = f.funcionario_id
+       SET f.status = 'pendente', f.erro_msg = NULL, f.processado_em = NULL
+       WHERE f.relogio_id = ? AND f.status = 'erro' AND ${ITEM_VALIDO_SQL}`,
       [relogioId],
     );
     return result.affectedRows;

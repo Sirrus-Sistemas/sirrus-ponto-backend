@@ -160,7 +160,7 @@ export async function importarFuncionarios(buffer, empresaId) {
     const id = await FuncionarioRepository.create(data);
     await UsuarioRepository.insertForFuncionario(id, f.cpf, senhaHash);
 
-    RelogioSyncRepository.enqueueForAllRelogios(empresaId, id, 'inserir').catch(() => {});
+    RelogioSyncRepository.enfileirarConformeCadastro(empresaId, id).catch(() => {});
     RelogioMarcacaoRepository.vincularPendentes(empresaId, id, { cpf: f.cpf, pis: f.pis }).catch(() => {});
 
     criados.push({ nome: f.nome, email: f.email, cpf: f.cpf, senha_inicial: f.senha });
