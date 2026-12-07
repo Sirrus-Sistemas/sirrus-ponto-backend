@@ -262,6 +262,27 @@ export default async function funcionarioRoutes(fastify) {
       return reply.code(422).send({ error: MSG_INATIVAR_PROPRIO_USUARIO, message: MSG_INATIVAR_PROPRIO_USUARIO });
     }
 
+    // Reativar também precisa respeitar o limite do plano — sem isso, dava pra
+    // reativar um funcionário desligado à vontade mesmo já no teto, só a
+    // criação de um funcionário novo era bloqueada (ver mesma checagem no
+    // POST /funcionarios).
+    if (request.body.ativo === 1 && func.ativo === 0) {
+      const [limiteRow] = await query(
+        `SELECT e.max_funcionarios, COUNT(f.id) AS total_ativos
+         FROM empresas e
+         LEFT JOIN funcionarios f ON f.empresa_id = e.id AND f.ativo = 1 AND f.suporte_sirrus = 0
+         WHERE e.id = ?
+         GROUP BY e.id`,
+        [request.empresaId],
+      );
+      if (limiteRow && limiteRow.total_ativos >= limiteRow.max_funcionarios) {
+        return reply.code(422).send({
+          message: `Limite de ${limiteRow.max_funcionarios} funcionário(s) ativo(s) atingido. Entre em contato com o suporte Sirrus para ampliar seu plano.`,
+          code: 'LIMITE_FUNCIONARIOS',
+        });
+      }
+    }
+
     const erroValidacao = validarFuncionario(request.body, func);
     if (erroValidacao) return reply.code(400).send({ error: erroValidacao, message: erroValidacao });
 
