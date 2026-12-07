@@ -222,9 +222,12 @@ export function gerarAEJ(ctx) {
   // 06 — matrícula (eSocial).
   for (const f of comCpf) if (f.matricula) add('06', [String(f.id), campo(f.matricula)]);
 
-  // 07 — ausências: falta não justificada (tipo 2).
+  // 07 — ausências: falta não justificada (tipo 2). Usa a ausência "de
+  // verdade" (independente do status exibido) porque lotações com
+  // falta_vira_debito mostram esse dia como 'presente' na ficha/relatórios,
+  // mas a ausência não justificada continua existindo pro eSocial.
   for (const f of comCpf) {
-    for (const d of f.dias) if (d.status === 'falta') add('07', [String(f.id), '2', d.data, '', '']);
+    for (const d of f.dias) if (d.ausencia_nao_justificada) add('07', [String(f.id), '2', d.data, '', '']);
   }
 
   // 08 — programa de tratamento.

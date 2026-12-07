@@ -624,7 +624,7 @@ export const EspelhoPontoService = {
           )
         : Promise.resolve([]),
       funcionario?.lotacao_id
-        ? query('SELECT feriado_tipo, domingo_tipo, domingo_nao_previsto_tipo, dia_nao_previsto_tipo, hora_inicio_adicional_noturno, dividir_extras_50_100, calcula_pares_sequenciais_noturno, nao_calcular_extras_debito, nao_calcular_adicional_noturno, dobrar_100pct_trabalhado FROM lotacoes WHERE id = ?', [funcionario.lotacao_id])
+        ? query('SELECT feriado_tipo, domingo_tipo, domingo_nao_previsto_tipo, dia_nao_previsto_tipo, hora_inicio_adicional_noturno, dividir_extras_50_100, calcula_pares_sequenciais_noturno, nao_calcular_extras_debito, converter_falta_folha_ponto, nao_calcular_adicional_noturno, dobrar_100pct_trabalhado FROM lotacoes WHERE id = ?', [funcionario.lotacao_id])
         : Promise.resolve([]),
     ]);
     for (const r of thRows) turnoHorariosMap.set(Number(r.dia_semana), r);
@@ -634,6 +634,12 @@ export const EspelhoPontoService = {
     // vale tanto pro relatório quanto pra ficha de ponto, já que os dois
     // consomem este mesmo cálculo.
     const naoCalcularExtrasDebito = Number(lotacao?.nao_calcular_extras_debito) === 1;
+    // Falta integral (sem nenhuma batida) já gera o débito certo hoje (ver
+    // abaixo) — esta flag só decide se o dia conta como 'falta' (ficha,
+    // relatórios, dashboard) ou fica 'presente' com débito, igual meia falta
+    // já é tratada. O MTE/eSocial usa `ausencia_nao_justificada`, não o
+    // status exibido, então continua registrando certo independente disso.
+    const faltaViraDebito = Number(lotacao?.converter_falta_folha_ponto) === 1;
 
     const usaEscala = Number(funcionario?.usa_escala) === 1;
 
@@ -769,6 +775,16 @@ export const EspelhoPontoService = {
 
       let status;
       let ehDiaTrabalho = false;
+      // Falta integral de verdade (viraria status 'falta' sem o parâmetro da
+      // lotação) — exposta à parte do `status` exibido pra o MTE/eSocial
+      // continuar registrando a ausência não justificada mesmo quando a
+      // lotação pede pra tratar como débito em vez de falta.
+      let ausenciaNaoJustificada = false;
+      const statusTrabalho = (temBatida) => {
+        if (temBatida) return 'presente';
+        ausenciaNaoJustificada = true;
+        return faltaViraDebito ? 'presente' : 'falta';
+      };
 
       if (ocorrenciasDoDia.length > 0) {
         // Ocorrência lançada com antecedência (ex.: atestado de 15 dias entregue hoje,
@@ -800,7 +816,7 @@ export const EspelhoPontoService = {
           status = 'folga';
         } else {
           ehDiaTrabalho = true;
-          status = marcacoes.length > 0 ? 'presente' : 'falta';
+          status = statusTrabalho(marcacoes.length > 0);
         }
       } else if (hasTurnoHorarios) {
         const th = turnoHorariosMap.get(dow);
@@ -808,7 +824,7 @@ export const EspelhoPontoService = {
           status = 'folga';
         } else {
           ehDiaTrabalho = true;
-          status = marcacoes.length > 0 ? 'presente' : 'falta';
+          status = statusTrabalho(marcacoes.length > 0);
         }
       } else {
         // CLT fallback: Dom(0) = folga; Seg–Sáb = dia de trabalho
@@ -816,7 +832,7 @@ export const EspelhoPontoService = {
           status = 'folga';
         } else {
           ehDiaTrabalho = true;
-          status = marcacoes.length > 0 ? 'presente' : 'falta';
+          status = statusTrabalho(marcacoes.length > 0);
           modifiers.push('sem_regime');
         }
       }
@@ -1151,6 +1167,7 @@ export const EspelhoPontoService = {
         dia_semana_label: DIAS_PT[dow],
         status,
         modifiers,
+        ausencia_nao_justificada: ausenciaNaoJustificada,
         dia_trabalho: ehDiaTrabalho,
         bloqueado: bloqueadoSet.has(data),
         feriado,
