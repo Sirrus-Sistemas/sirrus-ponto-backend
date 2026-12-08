@@ -1,6 +1,6 @@
 import { MarcacaoRepository } from '../repositories/marcacaoRepository.js';
 import { EmpresaRepository } from '../repositories/empresaRepository.js';
-import { buscarPorPeriodo } from './escalaService.js';
+import { buscarPorPeriodo, buscarPrimeiraDataEscala } from './escalaService.js';
 import { fusoHorarioToTzOffset, parseTzOffsetMs } from './espelhoPontoService.js';
 import { query } from '../config/database.js';
 import { minutosDaJornada, previstosSemBatida } from '../utils/jornada.js';
@@ -47,6 +47,25 @@ function horaLocalParaUtc(horaStr, dataRef, tzOffsetMs, diasAMais = 0) {
   return new Date(utcMs).toISOString().replace('T', ' ').slice(0, 19);
 }
 
+/**
+ * Qual turno valia no fim do período (mesma resolução de `findTurnoJornada`
+ * em espelhoPontoService.js) — sem isso, justificar um período passado
+ * aplicava o turno ATUAL do funcionário, mesmo que ele já tivesse trocado de
+ * turno depois daquele período.
+ */
+async function resolverTurnoIdHistorico(funcionarioId, referenceDate) {
+  const [row] = await query(
+    `SELECT COALESCE(
+              (SELECT turno_id FROM funcionario_turno_historico
+                WHERE funcionario_id = ? AND vigencia_inicio <= ?
+                ORDER BY vigencia_inicio DESC LIMIT 1),
+              (SELECT turno_id FROM funcionarios WHERE id = ?)
+            ) AS turno_id`,
+    [funcionarioId, referenceDate, funcionarioId],
+  );
+  return row?.turno_id ?? null;
+}
+
 /** Mesma regra de espelhoPontoService.js: escala > turno_horarios > fallback CLT (domingo=folga). */
 function diaPrevistoDeTrabalho(usaEscala, escalaEntry, hasTurnoHorarios, turnoHorariosMap, dow) {
   if (usaEscala && escalaEntry) return escalaEntry.tipo !== 'folga';
@@ -79,8 +98,13 @@ export const JustificativaPeriodoService = {
     const tzOffsetMs = parseTzOffsetMs(tzOffset);
 
     const usaEscala = Number(funcionario.usa_escala) === 1;
+    // Turno que valia no FIM do período (não o atual do cadastro) — ver
+    // resolverTurnoIdHistorico. Mesma resolução "um turno pro período inteiro"
+    // que buildEspelho usa por mês; não divide um período que atravesse uma
+    // troca de turno no meio.
+    const turnoIdPeriodo = await resolverTurnoIdHistorico(funcionario.id, dataFim);
 
-    const [bloqueadosRows, existentesRows, escalaRows, turnoHorariosRows] = await Promise.all([
+    const [bloqueadosRows, existentesRows, escalaRows, primeiraDataEscala, turnoHorariosRows] = await Promise.all([
       query(
         `SELECT DATE_FORMAT(data, '%Y-%m-%d') AS data
            FROM marcacoes_dia_bloqueado
@@ -89,11 +113,12 @@ export const JustificativaPeriodoService = {
       ),
       MarcacaoRepository.findByFuncionarioPeriodo(funcionario.id, dataInicio, dataFim, tzOffset, funcionario.turno_entrada, funcionario.turno_saida),
       usaEscala ? buscarPorPeriodo(funcionario.id, dataInicio, dataFim) : Promise.resolve([]),
-      funcionario.turno_id
+      usaEscala ? buscarPrimeiraDataEscala(funcionario.id) : Promise.resolve(null),
+      turnoIdPeriodo
         ? query(
             `SELECT dia_semana, trabalha, entrada, saida_intervalo, retorno_intervalo, saida
                FROM turno_horarios WHERE turno_id = ?`,
-            [funcionario.turno_id],
+            [turnoIdPeriodo],
           )
         : Promise.resolve([]),
     ]);
@@ -133,11 +158,14 @@ export const JustificativaPeriodoService = {
       }
 
       const dow = diaSemana(data);
-      const escalaEntry = usaEscala ? escalaMap.get(data) : null;
+      // Dia anterior à primeira data que a escala cobre: ainda não "usa
+      // escala" nesse ponto do tempo — ver mesmo corte em espelhoPontoService.js.
+      const usaEscalaNesteDia = usaEscala && primeiraDataEscala != null && data >= primeiraDataEscala;
+      const escalaEntry = usaEscalaNesteDia ? escalaMap.get(data) : null;
 
       // Pula dias sem expediente previsto (folga na escala / trabalha=0 no turno) em
       // ambos os modos — manual e automático — respeitando a tabela de horários do funcionário.
-      const previsto = diaPrevistoDeTrabalho(usaEscala, escalaEntry, hasTurnoHorarios, turnoHorariosMap, dow);
+      const previsto = diaPrevistoDeTrabalho(usaEscalaNesteDia, escalaEntry, hasTurnoHorarios, turnoHorariosMap, dow);
       if (!previsto) {
         diasIgnoradosSemExpediente += 1;
         continue;
@@ -145,7 +173,7 @@ export const JustificativaPeriodoService = {
 
       let horariosAlvo = null;
       if (modo === 'automatico') {
-        horariosAlvo = horariosPrevistosDoDia({ usaEscala, escalaEntry, hasTurnoHorarios, turnoHorariosMap, dow, funcionario });
+        horariosAlvo = horariosPrevistosDoDia({ usaEscala: usaEscalaNesteDia, escalaEntry, hasTurnoHorarios, turnoHorariosMap, dow, funcionario });
         if (horariosAlvo.length === 0) {
           diasIgnoradosSemExpediente += 1;
           continue;

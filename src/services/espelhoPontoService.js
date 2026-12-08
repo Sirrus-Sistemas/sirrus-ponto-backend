@@ -3,7 +3,7 @@ import { FeriadoRepository } from '../repositories/feriadoRepository.js';
 import { FuncionarioRepository } from '../repositories/funcionarioRepository.js';
 import { EmpresaRepository } from '../repositories/empresaRepository.js';
 import { OcorrenciaRepository } from '../repositories/ocorrenciaRepository.js';
-import { buscarPorPeriodo } from './escalaService.js';
+import { buscarPorPeriodo, buscarPrimeiraDataEscala } from './escalaService.js';
 import { toIsoDataHoraUtc } from '../utils/dataHoraIso.js';
 import { query } from '../config/database.js';
 
@@ -568,7 +568,7 @@ export const EspelhoPontoService = {
     const [rows, feriadosRows, turnoRow, ocorrencias, diasBloqRows, bancoHorasAnteriorRows, bancoHorasManualMesRows] = await Promise.all([
       MarcacaoRepository.findByFuncionarioMonth(funcionarioId, year, month, tzOffset, funcionario?.turno_entrada, funcionario?.turno_saida),
       FeriadoRepository.listByEmpresaMonth(empresaId, year, month),
-      FuncionarioRepository.findTurnoJornada(funcionarioId),
+      FuncionarioRepository.findTurnoJornada(funcionarioId, dataFim),
       OcorrenciaRepository.findByFuncionarioMonth(funcionarioId, year, month),
       query(
         `SELECT DATE_FORMAT(data, '%Y-%m-%d') AS data
@@ -649,11 +649,21 @@ export const EspelhoPontoService = {
     const usaEscala = Number(funcionario?.usa_escala) === 1;
 
     const escalaMap = new Map();
+    // `usa_escala` é um flag único, sem data — virar ele pra 1 ao gerar uma
+    // escala nova não deveria recalcular meses anteriores à primeira data que
+    // essa escala realmente cobre (ex.: gerar 5x2 a partir de dezembro não
+    // pode fazer novembro, calculado até então pela Tabela de Horários, virar
+    // "sem escala"). `primeiraDataEscala` marca esse corte.
+    let primeiraDataEscala = null;
     if (usaEscala) {
-      const escalaDias = await buscarPorPeriodo(funcionarioId, dataInicio, dataFim);
+      const [escalaDias, primeira] = await Promise.all([
+        buscarPorPeriodo(funcionarioId, dataInicio, dataFim),
+        buscarPrimeiraDataEscala(funcionarioId),
+      ]);
       for (const e of escalaDias) {
         escalaMap.set(String(e.data).slice(0, 10), e);
       }
+      primeiraDataEscala = primeira;
     }
 
     // Expand ocorrência date ranges into per-day entries. Um dia pode ter mais de
@@ -782,7 +792,12 @@ export const EspelhoPontoService = {
       const multiplasOcorrenciasPeriodo = !ocorrenciaIntegral && ocorrenciasDoDia.length > 1;
 
       const escalaEntry = usaEscala ? escalaMap.get(data) : null;
-      const diaPrevisto = diaPrevistoDeTrabalho(usaEscala, escalaEntry, hasTurnoHorarios, turnoHorariosMap, dow);
+      // Dia anterior à primeira data que a escala realmente cobre: ainda não
+      // "usa escala" nesse ponto do tempo, mesmo com o flag ligado hoje — cai
+      // no mesmo caminho de antes de ligar (Tabela de Horários/CLT), em vez
+      // de virar "sem escala".
+      const usaEscalaNesteDia = usaEscala && primeiraDataEscala != null && data >= primeiraDataEscala;
+      const diaPrevisto = diaPrevistoDeTrabalho(usaEscalaNesteDia, escalaEntry, hasTurnoHorarios, turnoHorariosMap, dow);
 
       const modifiers = [];
       if (feriado) modifiers.push('feriado');
@@ -822,7 +837,7 @@ export const EspelhoPontoService = {
         } else {
           status = 'folga';
         }
-      } else if (usaEscala) {
+      } else if (usaEscalaNesteDia) {
         if (!escalaEntry) {
           status = 'sem_escala';
           modifiers.push('escala_ausente');
@@ -901,7 +916,7 @@ export const EspelhoPontoService = {
         // otherwise fall back to turno's carga for 'integral', or full day for other periods.
         if (!multiplasOcorrenciasPeriodo && ocorrenciaSemBatidas && !ocorrenciaInformativa && ocorrencia?.quantidade_horas != null) {
           minutos_previstos = Math.round(Number(ocorrencia.quantidade_horas) * 60);
-        } else if (usaEscala && escalaEntry && escalaEntry.tipo === 'trabalho') {
+        } else if (usaEscalaNesteDia && escalaEntry && escalaEntry.tipo === 'trabalho') {
           // Use the scheduled time pairs; fall back to turno when escala has no times
           const mins = calcMinutosEscala(escalaEntry);
           minutos_previstos = mins > 0
@@ -1146,7 +1161,7 @@ export const EspelhoPontoService = {
 
       // Build expected punch times for justificativa automática
       let horarios_previstos = [];
-      if (usaEscala && escalaEntry && escalaEntry.tipo === 'trabalho') {
+      if (usaEscalaNesteDia && escalaEntry && escalaEntry.tipo === 'trabalho') {
         const campos = ['entrada1','saida1','entrada2','saida2','entrada3','saida3','entrada4','saida4'];
         horarios_previstos = campos.map((c) => escalaEntry[c]).filter(Boolean).map((h) => String(h).slice(0, 5));
       } else if (hasTurnoHorarios) {

@@ -3,6 +3,20 @@ import { chaveDocumento, sqlChaveDocumento } from '../utils/cpf.js';
 
 export const FuncionarioRepository = {
   /**
+   * Registra a partir de quando um turno passou a valer pro funcionário —
+   * ver comentário em `findTurnoJornada`. Duas trocas no mesmo dia
+   * sobrescrevem o registro daquele dia (não empilham histórico fictício).
+   */
+  async registrarHistoricoTurno(funcionarioId, turnoId, vigenciaInicio, createdBy = null) {
+    await query(
+      `INSERT INTO funcionario_turno_historico (funcionario_id, turno_id, vigencia_inicio, created_by)
+       VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE turno_id = VALUES(turno_id), created_by = VALUES(created_by)`,
+      [funcionarioId, turnoId, vigenciaInicio, createdBy],
+    );
+  },
+
+  /**
    * Busca funcionário por email (login).
    */
   async findByEmail(email) {
@@ -83,7 +97,26 @@ export const FuncionarioRepository = {
   /**
    * Turno + carga horária diária (para espelho / previsto).
    */
-  async findTurnoJornada(funcionarioId) {
+  /**
+   * `referenceDate` (YYYY-MM-DD, tipicamente o último dia do mês calculado):
+   * resolve qual turno valia NAQUELE mês via `funcionario_turno_historico`,
+   * em vez do `turno_id` atual do cadastro — sem isso, trocar a Tabela de
+   * Horários de um funcionário recalculava TODOS os meses passados com o
+   * turno novo. Sem histórico pra esse funcionário (nunca migrado/criado
+   * antes do histórico existir), cai no `turno_id` atual mesmo.
+   */
+  async findTurnoJornada(funcionarioId, referenceDate = null) {
+    const params = [];
+    let turnoIdExpr = 'f.turno_id';
+    if (referenceDate) {
+      turnoIdExpr = `COALESCE(
+              (SELECT turno_id FROM funcionario_turno_historico
+                WHERE funcionario_id = f.id AND vigencia_inicio <= ?
+                ORDER BY vigencia_inicio DESC LIMIT 1),
+              f.turno_id)`;
+      params.push(referenceDate);
+    }
+    params.push(funcionarioId);
     const rows = await query(
       `SELECT t.id AS turno_id,
               t.nome AS turno_nome,
@@ -97,10 +130,10 @@ export const FuncionarioRepository = {
               COALESCE(t.tolerancia_atraso_min, 0) AS tolerancia_atraso_min,
               COALESCE(t.tolerancia_extra_min,  0) AS tolerancia_extra_min
          FROM funcionarios f
-         LEFT JOIN turnos t ON t.id = f.turno_id
+         LEFT JOIN turnos t ON t.id = ${turnoIdExpr}
         WHERE f.id = ?
         LIMIT 1`,
-      [funcionarioId],
+      params,
     );
     return rows[0] || null;
   },

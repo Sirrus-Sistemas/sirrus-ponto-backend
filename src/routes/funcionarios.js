@@ -29,6 +29,8 @@ const createSchema = {
       filial_id: { type: 'integer' },
       departamento_id: { type: 'integer' },
       turno_id: { type: 'integer' },
+      /** A partir de quando este turno vale pro cálculo da ficha (default: data_admissao, ou hoje). */
+      turno_vigencia_inicio: { type: ['string', 'null'], format: 'date' },
       lotacao_id: { type: 'integer' },
       gestor_id: { type: 'integer' },
       role: { type: 'string', enum: ['admin', 'gestor', 'funcionario'] },
@@ -67,6 +69,8 @@ const updateSchema = {
       filial_id: { type: ['integer', 'null'] },
       departamento_id: { type: ['integer', 'null'] },
       turno_id: { type: ['integer', 'null'] },
+      /** A partir de quando este turno vale pro cálculo da ficha (default: hoje). */
+      turno_vigencia_inicio: { type: ['string', 'null'], format: 'date' },
       lotacao_id: { type: ['integer', 'null'] },
       gestor_id: { type: ['integer', 'null'] },
       role: { type: 'string', enum: ['admin', 'gestor', 'funcionario'] },
@@ -193,7 +197,7 @@ export default async function funcionarioRoutes(fastify) {
     const erroValidacao = validarFuncionario(request.body);
     if (erroValidacao) return reply.code(400).send({ error: erroValidacao, message: erroValidacao });
 
-    const { password, ...data } = request.body;
+    const { password, turno_vigencia_inicio, ...data } = request.body;
 
     data.empresa_id = request.empresaId;
     data.senha_hash = await AuthService.hashPassword(password);
@@ -223,7 +227,12 @@ export default async function funcionarioRoutes(fastify) {
     const id = await FuncionarioRepository.create(data);
     await UsuarioRepository.insertForFuncionario(id, cpfDigits, data.senha_hash);
 
-    RelogioSyncRepository.enfileirarConformeCadastro(data.empresa_id, id).catch(() => {});
+    if (data.turno_id) {
+      const vigencia = turno_vigencia_inicio || data.data_admissao || new Date().toISOString().slice(0, 10);
+      await FuncionarioRepository.registrarHistoricoTurno(id, data.turno_id, vigencia, request.user.id);
+    }
+
+    RelogioSyncRepository.enqueueForAllRelogios(data.empresa_id, id, 'inserir').catch(() => {});
 
     // Reconcilia marcações que já tinham chegado do relógio antes deste
     // funcionário existir no sistema (relógio antigo com histórico prévio,
@@ -286,7 +295,7 @@ export default async function funcionarioRoutes(fastify) {
     const erroValidacao = validarFuncionario(request.body, func);
     if (erroValidacao) return reply.code(400).send({ error: erroValidacao, message: erroValidacao });
 
-    const { password, ...updateData } = request.body;
+    const { password, turno_vigencia_inicio, ...updateData } = request.body;
 
     if (password) {
       updateData.senha_hash = await AuthService.hashPassword(password);
@@ -294,6 +303,16 @@ export default async function funcionarioRoutes(fastify) {
     }
 
     await FuncionarioRepository.update(request.params.id, updateData);
+
+    // Troca de Tabela de Horários: registra a partir de quando o turno novo
+    // vale, pra não recalcular o passado com ele (ver findTurnoJornada).
+    // Só grava quando o turno realmente muda — reenviar o mesmo turno (ex.:
+    // o form reenvia o payload inteiro ao salvar outro campo) não deve criar
+    // um novo marco de vigência na data de hoje por engano.
+    if ('turno_id' in updateData && updateData.turno_id !== func.turno_id) {
+      const vigencia = turno_vigencia_inicio || new Date().toISOString().slice(0, 10);
+      await FuncionarioRepository.registrarHistoricoTurno(request.params.id, updateData.turno_id, vigencia, request.user.id);
+    }
 
     // Inativar o funcionário corta o acesso ao sistema junto: antes o usuário
     // continuava "Ativo" em Usuários do Sistema e as sessões abertas seguiam

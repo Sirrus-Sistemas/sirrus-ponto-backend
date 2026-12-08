@@ -224,6 +224,23 @@ export async function buscarPorPeriodo(funcionarioId, dataInicio, dataFim) {
 }
 
 /**
+ * Primeira data (a mais antiga) com escala gravada pro funcionário, ou null
+ * se nunca gerou nenhuma. `usa_escala` é um flag único sem data — virar ele
+ * pra 1 não quer dizer "sempre usou escala", só "usa escala a partir de
+ * quando a escala passou a existir". Meses anteriores a esta data continuam
+ * sendo calculados pela Tabela de Horários, como sempre foram.
+ */
+export async function buscarPrimeiraDataEscala(funcionarioId) {
+  // DATE_FORMAT no SQL, não String(dateObj) — mysql2 devolve DATE como objeto
+  // Date, e String() nele usa o fuso do servidor (.toString()), não ISO.
+  const [row] = await query(
+    "SELECT DATE_FORMAT(MIN(data), '%Y-%m-%d') AS primeira FROM escalas WHERE funcionario_id = ?",
+    [funcionarioId],
+  );
+  return row?.primeira || null;
+}
+
+/**
  * Lista funcionários para a tela de geração/ajuste de escala. Só quem tem o
  * toggle "usa escala" ligado no cadastro — quem usa presença regular
  * (seg-sáb automático) não aparece aqui nem pra poluir a lista nem pra gerar
