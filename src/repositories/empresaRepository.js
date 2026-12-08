@@ -5,6 +5,7 @@ export const EmpresaRepository = {
     const rows = await query(
       `SELECT e.id, e.razao_social, e.nome_fantasia, e.cnpj, e.endereco, e.cidade, e.uf,
               e.municipio_id, e.max_filiais, e.max_funcionarios, e.aprovacao_mobile_ativa,
+              e.aprovacao_mobile_automatica,
               e.bloquear_suporte_tecnico,
               m.NOMEMUNICIPIO AS municipio_nome,
               m.ESTADO        AS municipio_estado,
@@ -28,6 +29,13 @@ export const EmpresaRepository = {
   async updateAprovacaoMobile(empresaId, ativo) {
     await query(
       'UPDATE empresas SET aprovacao_mobile_ativa = ? WHERE id = ?',
+      [ativo ? 1 : 0, empresaId],
+    );
+  },
+
+  async updateAprovacaoMobileAutomatica(empresaId, ativo) {
+    await query(
+      'UPDATE empresas SET aprovacao_mobile_automatica = ? WHERE id = ?',
       [ativo ? 1 : 0, empresaId],
     );
   },

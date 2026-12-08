@@ -119,6 +119,22 @@ export default async function cadastrosRoutes(fastify) {
     return successResponse({}, 'Parâmetro de aprovação de batidas mobile atualizado');
   });
 
+  fastify.put('/empresa/aprovacao-mobile-automatica', {
+    preHandler: [authorize('admin')],
+    schema: {
+      body: {
+        type: 'object',
+        required: ['ativo'],
+        properties: {
+          ativo: { type: 'boolean' },
+        },
+      },
+    },
+  }, async (request) => {
+    await EmpresaRepository.updateAprovacaoMobileAutomatica(request.empresaId, request.body.ativo);
+    return successResponse({}, 'Parâmetro de aprovação automática de batidas mobile atualizado');
+  });
+
   // ═══════════════════════════════════════════════════════════════════
   // FILIAIS
   // ═══════════════════════════════════════════════════════════════════

@@ -8,6 +8,7 @@ import { successResponse } from '../utils/helpers.js';
 import { toIsoDataHoraUtc } from '../utils/dataHoraIso.js';
 import { query } from '../config/database.js';
 import { auditar } from '../services/auditService.js';
+import { assertPeriodoAberto } from '../services/fechamentoService.js';
 
 const espelhoQuerySchema = {
   querystring: {
@@ -190,6 +191,8 @@ export default async function marcacaoRoutes(fastify) {
     // Accept ISO or "YYYY-MM-DD HH:MM" and normalise to MySQL DATETIME
     const normalized = data_hora.replace('T', ' ').replace('Z', '').slice(0, 19);
 
+    await assertPeriodoAberto(funcionario_id, dia_referencia || normalized.slice(0, 10));
+
     // Rejeita se já existe batida do mesmo funcionário dentro de 1 minuto da data/hora
     // informada. `normalized` chega em UTC de verdade (é assim que o frontend monta o
     // manual), mas batida tipo 'rep' (relógio físico) é gravada em horário LOCAL puro,
@@ -276,6 +279,12 @@ export default async function marcacaoRoutes(fastify) {
 
     const { data_hora, motivo, justificativa, slot_override, dia_referencia } = request.body;
     const normalized = data_hora ? data_hora.replace('T', ' ').replace('Z', '').slice(0, 19) : undefined;
+
+    // Checa o período original e (se a data estiver mudando) o novo também —
+    // não dá pra mover uma batida de um mês aberto pra um já fechado, nem editar
+    // uma que já está num mês fechado.
+    await assertPeriodoAberto(marcacao.funcionario_id, toIsoDataHoraUtc(marcacao.data_hora).slice(0, 10));
+    if (normalized) await assertPeriodoAberto(marcacao.funcionario_id, normalized.slice(0, 10));
 
     await MarcacaoRepository.update(id, {
       dataHora: normalized,
@@ -643,6 +652,8 @@ export default async function marcacaoRoutes(fastify) {
       });
     }
 
+    await assertPeriodoAberto(marcacao.funcionario_id, toIsoDataHoraUtc(marcacao.data_hora).slice(0, 10));
+
     await MarcacaoRepository.deleteById(id);
     auditar({ acao: 'DELETE', tabela: 'marcacoes', registro_id: id, dados_anteriores: { data_hora: marcacao.data_hora, funcionario_id: marcacao.funcionario_id }, dados_novos: null, usuario_id: request.user.id, empresa_id: request.empresaId, ip: request.ip });
     return successResponse({ id }, 'Batida excluída');
@@ -671,6 +682,8 @@ export default async function marcacaoRoutes(fastify) {
           message: 'Batida lançada manualmente não é desconsiderada — exclua a batida.',
         });
       }
+
+      await assertPeriodoAberto(marcacao.funcionario_id, toIsoDataHoraUtc(marcacao.data_hora).slice(0, 10));
 
       await MarcacaoRepository.setDesconsiderada(id, valor, request.user.id);
       auditar({

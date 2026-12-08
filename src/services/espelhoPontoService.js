@@ -1295,6 +1295,11 @@ export const EspelhoPontoService = {
         // afetam esse funcionário específico.
         dias_feriado_calendario: feriadosRows.filter((f) => feriadoAfetaFuncionario(f, funcionario)).length,
         batidas_esperadas_dia: batidasEsperadasDia,
+        // Tolerância do turno (minutos) — hoje só aplicada ao saldo agregado do
+        // dia aqui dentro; exposta pra quem precisar comparar batida a batida
+        // (ex.: relatório de pontualidade), sem ter que reler o turno de novo.
+        tolerancia_atraso_min: toleranciaAtraso,
+        tolerancia_extra_min: toleranciaExtra,
       },
       dias,
       resumo: {

@@ -13,6 +13,7 @@ import {
   listarPendentesAprovacao,
   listarHistoricoAprovacao,
   decidirMarcacoesMobile,
+  desfazerDecisaoMobile,
   listarConflitosPontomobileId,
   redefinirSenhaMobile,
   importarCercasDoMobile,
@@ -24,6 +25,7 @@ import {
 import { auditar } from '../services/auditService.js';
 import { motivoSenhaFraca } from '../services/authService.js';
 import { query } from '../config/database.js';
+import { assertPeriodoAberto, assertPeriodoAbertoRange } from '../services/fechamentoService.js';
 
 export default async function mobileRoutes(fastify) {
   fastify.addHook('preHandler', authenticate);
@@ -218,8 +220,9 @@ export default async function mobileRoutes(fastify) {
     async (request, reply) => {
       if (!requireAdmin(request, reply)) return;
       const { filial_id, data_inicio, data_fim, lotacao_id, funcionario_id } = request.body;
-      const result = await pullMarcacoes(filial_id, data_inicio, data_fim, lotacao_id ?? null, funcionario_id ?? null);
-      const msg = `Importação concluída: ${result.importados} novas, ${result.ignorados} ignoradas, ${result.bloqueados} em dias bloqueados, ${result.duplicatas_bloqueadas} bloqueadas por duplicação.`;
+      const result = await pullMarcacoes(filial_id, data_inicio, data_fim, lotacao_id ?? null, funcionario_id ?? null, request.user.id);
+      const autoAprovadosMsg = result.auto_aprovados > 0 ? `, ${result.auto_aprovados} aprovadas automaticamente` : '';
+      const msg = `Importação concluída: ${result.importados} novas, ${result.ignorados} ignoradas, ${result.bloqueados} em dias bloqueados, ${result.duplicatas_bloqueadas} bloqueadas por duplicação${autoAprovadosMsg}.`;
       return successResponse(result, msg);
     },
   );
@@ -336,6 +339,18 @@ export default async function mobileRoutes(fastify) {
     async (request, reply) => {
       if (!requireAdmin(request, reply)) return;
       const { itens, status } = request.body;
+      if (status === 'C') {
+        // Aprovar grava a batida pra valer no cálculo do dia — mesma trava de
+        // quem lança/edita manualmente. Negar só descarta a pendência, não
+        // mexe em nada do período, então não precisa checar.
+        try {
+          for (const item of itens) {
+            await assertPeriodoAberto(item.funcionario_id, String(item.data_hora_utc).slice(0, 10));
+          }
+        } catch (e) {
+          return reply.code(e.statusCode || 400).send({ error: 'Período fechado', message: e.message });
+        }
+      }
       let resultado;
       try {
         resultado = await decidirMarcacoesMobile({
@@ -361,6 +376,60 @@ export default async function mobileRoutes(fastify) {
         ? `${resultado.processados} batida(s) aprovada(s)`
         : `${resultado.processados} batida(s) negada(s)`;
       return successResponse(resultado, msg);
+    },
+  );
+
+  fastify.post(
+    '/mobile/aprovacao/desfazer',
+    {
+      schema: {
+        body: {
+          type: 'object',
+          required: ['mobile_id', 'funcionario_id', 'data_hora_utc', 'status_atual'],
+          properties: {
+            mobile_id: { type: 'integer', minimum: 1 },
+            funcionario_id: { type: 'integer', minimum: 1 },
+            data_hora_utc: { type: 'string' },
+            status_atual: { type: 'string', enum: ['C', 'N'] },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      if (!requireAdmin(request, reply)) return;
+      const { mobile_id, funcionario_id, data_hora_utc, status_atual } = request.body;
+      if (status_atual === 'C') {
+        // Desfazer uma aprovação remove uma batida confirmada — mesma trava de
+        // quem edita/exclui manualmente. Desfazer uma negação não mexe em nada
+        // gravado localmente, então não precisa checar.
+        try {
+          await assertPeriodoAberto(funcionario_id, String(data_hora_utc).slice(0, 10));
+        } catch (e) {
+          return reply.code(e.statusCode || 400).send({ error: 'Período fechado', message: e.message });
+        }
+      }
+      let resultado;
+      try {
+        resultado = await desfazerDecisaoMobile({
+          mobileId: mobile_id,
+          funcionarioId: funcionario_id,
+          statusAtual: status_atual,
+          adminFuncionarioId: request.user.id,
+        });
+      } catch (e) {
+        return reply.code(400).send({ error: 'Erro ao desfazer', message: e.message });
+      }
+      auditar({
+        acao: 'UPDATE',
+        tabela: 'marcacoes_mobile_aprovacao',
+        registro_id: String(mobile_id),
+        dados_anteriores: { status: status_atual },
+        dados_novos: { status: 'A', ...resultado },
+        usuario_id: request.user.id,
+        empresa_id: request.empresaId,
+        ip: request.ip,
+      });
+      return successResponse(resultado, 'Decisão desfeita — batida voltou para pendente.');
     },
   );
 
@@ -482,6 +551,12 @@ export default async function mobileRoutes(fastify) {
         [funcionario_id, request.empresaId],
       );
       if (!func) return reply.code(404).send({ error: 'Funcionário não encontrado' });
+
+      try {
+        await assertPeriodoAbertoRange(funcionario_id, data_inicio, data_fim);
+      } catch (e) {
+        return reply.code(e.statusCode || 400).send({ error: 'Período fechado', message: e.message });
+      }
 
       let resultado;
       try {

@@ -13,6 +13,7 @@ import { query } from '../config/database.js';
 import { resolverParaFuncionario } from './cercaService.js';
 import { PONTO_DUPLICATA_JANELA_SEG } from '../config/constants.js';
 import { OcorrenciaRepository } from '../repositories/ocorrenciaRepository.js';
+import { avaliarBatidaAutomatica } from './aprovacaoAutomaticaService.js';
 import crypto from 'crypto';
 
 const BASE_URL = (process.env.PONTOMOBILE_URL || '').replace(/\/$/, '');
@@ -804,10 +805,14 @@ export async function listarConflitosPontomobileId(empresaId) {
   return [...porId.entries()].map(([pontomobile_id, funcionarios]) => ({ pontomobile_id, funcionarios }));
 }
 
-export async function pullMarcacoes(filialId, dataInicio, dataFim, lotacaoId = null, funcionarioId = null) {
+export async function pullMarcacoes(filialId, dataInicio, dataFim, lotacaoId = null, funcionarioId = null, adminFuncionarioId = null) {
   const { fil, items, funcMap, conflitos } = await _buscarEMapear(filialId, dataInicio, dataFim, lotacaoId, funcionarioId);
-  const empresa = await query('SELECT aprovacao_mobile_ativa FROM empresas WHERE id = ?', [fil.empresa_id]);
+  const empresa = await query('SELECT aprovacao_mobile_ativa, aprovacao_mobile_automatica FROM empresas WHERE id = ?', [fil.empresa_id]);
   const aprovacaoAtiva = Number(empresa[0]?.aprovacao_mobile_ativa) === 1;
+  // Só avalia aprovação automática se houver um admin disparando o pull (atribuído como avaliador no Ponto Mobile).
+  const aprovacaoAutomatica = aprovacaoAtiva && Number(empresa[0]?.aprovacao_mobile_automatica) === 1 && !!adminFuncionarioId;
+  const candidatosAutoAprovacao = [];
+  const cacheEspelho = new Map();
 
   // A API mobile trata data_fim como exclusiva; somamos 1 dia para torná-la inclusiva
   // (necessário aqui de novo só para o cálculo de bloqueados abaixo).
@@ -875,9 +880,15 @@ export async function pullMarcacoes(filialId, dataInicio, dataFim, lotacaoId = n
       }
 
       // Com o parâmetro de aprovação ligado, só entram batidas já confirmadas ('C');
-      // pendentes ('A') e negadas ('N') ficam de fora até serem revisadas na tela de aprovação.
+      // pendentes ('A') ficam de fora, exceto quando a aprovação automática está
+      // ligada — nesse caso são avaliadas (cerca + tolerância) em lote logo abaixo.
+      // Negadas ('N') nunca são aprovadas automaticamente.
       if (aprovacaoAtiva && item.status !== 'C') {
-        ignorados++;
+        if (aprovacaoAutomatica && item.status === 'A') {
+          candidatosAutoAprovacao.push({ item, funcEntry });
+        } else {
+          ignorados++;
+        }
         continue;
       }
 
@@ -907,11 +918,65 @@ export async function pullMarcacoes(filialId, dataInicio, dataFim, lotacaoId = n
     }
   }
 
+  // Avalia os candidatos a aprovação automática (cerca eletrônica + tolerância do
+  // turno) e aprova em lote, reutilizando decidirMarcacoesMobile (grava local e
+  // confirma no Ponto Mobile na mesma ordem já usada na aprovação manual).
+  let autoAprovados = 0;
+  if (candidatosAutoAprovacao.length > 0) {
+    const aprovar = [];
+    for (const { item, funcEntry } of candidatosAutoAprovacao) {
+      try {
+        const fusoEfetivo = item.fuso != null ? item.fuso : fusoHorarioToNumber(funcEntry.fusoHorario);
+        const dataHoraUtc = marcacaoAtToUtc(item.marcacao_at, fusoEfetivo);
+        const avaliacao = await avaliarBatidaAutomatica({
+          empresaId: fil.empresa_id,
+          funcionarioId: funcEntry.id,
+          dataHoraUtc,
+          fusoHoras: fusoEfetivo,
+          latitude: item.loc_latitude,
+          longitude: item.loc_longitude,
+        }, cacheEspelho);
+        if (avaliacao.aprovado) {
+          aprovar.push({
+            mobile_id: Number(item.id),
+            funcionario_id: funcEntry.id,
+            data_hora_utc: dataHoraUtc,
+            observacao: item.observacao,
+          });
+        } else {
+          ignorados++;
+        }
+      } catch (e) {
+        erros.push({ id: item.id, error: e.message });
+      }
+    }
+    if (aprovar.length > 0) {
+      const resultado = await decidirMarcacoesMobile({
+        itens: aprovar,
+        status: 'C',
+        adminFuncionarioId,
+        empresaId: fil.empresa_id,
+      });
+      autoAprovados = resultado.processados;
+      importados += resultado.processados;
+      ignorados += aprovar.length - resultado.processados;
+      erros.push(...resultado.erros);
+    }
+  }
+
   if (erros.length > 0) {
     console.error(`[pullMarcacoes] ${erros.length} erro(s). Primeiro:`, erros[0]);
   }
 
-  return { importados, ignorados, bloqueados: bloqueados_count, duplicatas_bloqueadas, erros, conflitos_pontomobile_id: conflitos };
+  return {
+    importados,
+    ignorados,
+    bloqueados: bloqueados_count,
+    duplicatas_bloqueadas,
+    erros,
+    conflitos_pontomobile_id: conflitos,
+    auto_aprovados: autoAprovados,
+  };
 }
 
 /**
@@ -1051,17 +1116,7 @@ function _mensagemErroDecisao(e, status) {
  * PontoMobile (mesmo endpoint usado pelo Delphi) e, se aprovada, insere em marcacoes.
  */
 export async function decidirMarcacoesMobile({ itens, status, adminFuncionarioId, empresaId }) {
-  let [{ pontomobile_id: avaliadorId } = {}] = await query(
-    'SELECT pontomobile_id FROM funcionarios WHERE id = ?',
-    [adminFuncionarioId],
-  );
-  if (!avaliadorId) {
-    try {
-      avaliadorId = await syncFuncionario(adminFuncionarioId);
-    } catch (e) {
-      throw new Error(`Seu usuário precisa estar sincronizado com o Ponto Mobile para aprovar/negar batidas (${e.message}). Sincronize-se em "Ponto Mobile" → Funcionários.`);
-    }
-  }
+  const avaliadorId = await _resolverAvaliadorId(adminFuncionarioId, 'aprovar/negar batidas');
 
   const bloqueados = new Set();
   if (empresaId) {
@@ -1143,6 +1198,31 @@ export async function decidirMarcacoesMobile({ itens, status, adminFuncionarioId
   }
 
   return { processados, erros };
+}
+
+/**
+ * Desfaz uma decisão já tomada (aprovar/negar), devolvendo a batida para
+ * pendente ('A') no Ponto Mobile. Se ela estava aprovada ('C'), também remove
+ * a marcação correspondente que havia sido gravada em `marcacoes` — localizada
+ * por mobile_ref_id, o mesmo vínculo usado para evitar reimportação duplicada.
+ * Negada ('N') nunca teve gravação local, então só reabre no mobile.
+ */
+export async function desfazerDecisaoMobile({ mobileId, funcionarioId, statusAtual, adminFuncionarioId }) {
+  if (statusAtual === 'A') throw new Error('Esta batida já está pendente de aprovação.');
+
+  const avaliadorId = await _resolverAvaliadorId(adminFuncionarioId, 'desfazer decisões de batidas');
+
+  let localRemovida = false;
+  if (statusAtual === 'C') {
+    const result = await _comRetentativaDeLock(() => query(
+      'DELETE FROM marcacoes WHERE funcionario_id = ? AND mobile_ref_id = ?',
+      [funcionarioId, mobileId],
+    ));
+    localRemovida = result.affectedRows > 0;
+  }
+
+  await _request('PUT', `/admin/marcacoes/${mobileId}/status`, { status: 'A', avaliador_id: avaliadorId });
+  return { ok: true, localRemovida };
 }
 
 // ── Gestão de batidas bloqueadas ──────────────────────────────────────────────

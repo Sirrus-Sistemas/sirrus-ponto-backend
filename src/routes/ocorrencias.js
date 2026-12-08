@@ -3,6 +3,7 @@ import { query, transaction } from '../config/database.js';
 import { successResponse } from '../utils/helpers.js';
 import { auditar } from '../services/auditService.js';
 import { OcorrenciaRepository } from '../repositories/ocorrenciaRepository.js';
+import { assertPeriodoAbertoRange } from '../services/fechamentoService.js';
 
 const TURNO_LABEL = {
   integral: 'Integral',
@@ -159,6 +160,8 @@ export default async function ocorrenciasRoutes(fastify) {
     // (de nenhum turno) no mesmo dia; duas ocorrências do MESMO período específico
     // também colidem — mas 1º e 2º período (por exemplo) podem coexistir, cada uma
     // afetando só as batidas do seu período.
+    await assertPeriodoAbertoRange(funcionario_id, data_inicio, data_fim);
+
     const conflito = await OcorrenciaRepository.existeConflito(funcionario_id, data_inicio, data_fim, turno);
     if (conflito) {
       const label = TURNO_LABEL[conflito.turno] || conflito.turno;
@@ -200,6 +203,11 @@ export default async function ocorrenciasRoutes(fastify) {
       [request.empresaId, request.params.id]
     );
     if (!existing) return reply.code(404).send({ error: 'Ocorrência não encontrada' });
+
+    await assertPeriodoAbertoRange(existing.funcionario_id, existing.data_inicio, existing.data_fim);
+    if (data_inicio !== undefined || data_fim !== undefined) {
+      await assertPeriodoAbertoRange(existing.funcionario_id, data_inicio ?? existing.data_inicio, data_fim ?? existing.data_fim);
+    }
 
     // Só reavalia conflito se algum dos campos que definem a "janela" mudou —
     // evita rodar a checagem (e sua leitura extra) numa edição que só troca a
@@ -244,12 +252,16 @@ export default async function ocorrenciasRoutes(fastify) {
 
   fastify.delete('/ocorrencias/:id', async (request, reply) => {
     const [existing] = await query(
-      `SELECT o.id FROM ocorrencias o
+      `SELECT o.id, o.funcionario_id,
+              DATE_FORMAT(o.data_inicio, '%Y-%m-%d') AS data_inicio,
+              DATE_FORMAT(o.data_fim,    '%Y-%m-%d') AS data_fim
+         FROM ocorrencias o
          JOIN funcionarios f ON f.id = o.funcionario_id AND f.empresa_id = ?
         WHERE o.id = ?`,
       [request.empresaId, request.params.id]
     );
     if (!existing) return reply.code(404).send({ error: 'Ocorrência não encontrada' });
+    await assertPeriodoAbertoRange(existing.funcionario_id, existing.data_inicio, existing.data_fim);
     await query('DELETE FROM ocorrencias WHERE id = ?', [request.params.id]);
     auditar({ acao: 'DELETE', tabela: 'ocorrencias', registro_id: Number(request.params.id), dados_anteriores: { id: existing.id }, dados_novos: null, usuario_id: request.user.id, empresa_id: request.empresaId, ip: request.ip });
     return successResponse(null, 'Ocorrência excluída');
@@ -294,6 +306,10 @@ export default async function ocorrenciasRoutes(fastify) {
 
     if (existentes.length === 0) {
       return successResponse({ excluidas: 0 }, 'Nenhuma ocorrência encontrada nesse período');
+    }
+
+    for (const o of existentes) {
+      await assertPeriodoAbertoRange(funcionario_id, o.data_inicio, o.data_fim);
     }
 
     const ids = existentes.map((o) => o.id);
