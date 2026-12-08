@@ -44,7 +44,7 @@ export const BancoHorasRepository = {
    * usado pelo relatório consolidado (visão do RH, não do funcionário).
    * Sem `mesReferencia`, soma todo o histórico (saldo atual real).
    */
-  async getSaldosEmpresa(empresaId, { filialId = null, lotacaoId = null, mesReferencia = null } = {}) {
+  async getSaldosEmpresa(empresaId, { filialId = null, lotacaoId = null, funcionarioId = null, mesReferencia = null } = {}) {
     let sql = `
       SELECT f.id AS funcionario_id, f.nome AS funcionario_nome, f.matricula,
              f.filial_id, fi.nome AS filial_nome,
@@ -64,6 +64,7 @@ export const BancoHorasRepository = {
     const params = [mesReferencia, mesReferencia, empresaId];
     if (filialId) { sql += ' AND f.filial_id = ?'; params.push(filialId); }
     if (lotacaoId) { sql += ' AND f.lotacao_id = ?'; params.push(lotacaoId); }
+    if (funcionarioId) { sql += ' AND f.id = ?'; params.push(funcionarioId); }
     sql += ' GROUP BY f.id ORDER BY f.nome';
     return query(sql, params);
   },

@@ -118,15 +118,17 @@ export default async function bancoHorasRoutes(fastify) {
         properties: {
           filial_id: { type: 'integer', minimum: 1 },
           lotacao_id: { type: 'integer', minimum: 1 },
+          funcionario_id: { type: 'integer', minimum: 1 },
           mes_referencia: { type: 'string', pattern: '^\\d{4}-\\d{2}$' },
         },
       },
     },
   }, async (request, reply) => {
-    const { filial_id, lotacao_id, mes_referencia } = request.query;
+    const { filial_id, lotacao_id, funcionario_id, mes_referencia } = request.query;
     const linhas = await BancoHorasRepository.getSaldosEmpresa(request.empresaId, {
       filialId: filial_id ?? null,
       lotacaoId: lotacao_id ?? null,
+      funcionarioId: funcionario_id ?? null,
       mesReferencia: mes_referencia ?? null,
     });
     return successResponse(linhas);
