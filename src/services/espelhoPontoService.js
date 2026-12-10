@@ -785,11 +785,20 @@ export const EspelhoPontoService = {
       const ocorrenciasDoDia = ocorrenciaMap.get(data) || [];
       const ocorrenciaIntegral = ocorrenciasDoDia.find((o) => o.turno === 'integral') || null;
       // Dia com 0 ou 1 ocorrência (ou uma 'integral', que nunca coexiste com outra —
-      // ver existeConflito) segue o caminho original sem nenhuma mudança de
-      // comportamento. Só quando há 2+ ocorrências de período específico no mesmo dia
-      // (ex.: 1º e 2º período) é que entra o cálculo por período mais abaixo.
+      // ver existeConflito) segue o caminho original. Entra o cálculo por período
+      // mais abaixo quando há 2+ ocorrências de período específico no mesmo dia
+      // (ex.: 1º e 2º período) — ou UMA só de período, sem quantidade de horas,
+      // num dia com batidas: no caminho original ela só somava quantidade_horas
+      // (vazia), não tinha efeito nenhum e o período coberto virava débito (ex.:
+      // atestado do 2º período, batidas só de manhã → débito de 4h).
       const ocorrencia = ocorrenciaIntegral || ocorrenciasDoDia[0] || null;
-      const multiplasOcorrenciasPeriodo = !ocorrenciaIntegral && ocorrenciasDoDia.length > 1;
+      const unicaPeriodoSemHoras = !ocorrenciaIntegral
+        && ocorrenciasDoDia.length === 1
+        && ocorrencia.quantidade_horas == null
+        && Number(ocorrencia.informativa) !== 1
+        && TURNO_OCORRENCIA_PERIODO[ocorrencia.turno] != null
+        && byDay.get(data)?.some((r) => Number(r.desconsiderada) !== 1);
+      const multiplasOcorrenciasPeriodo = !ocorrenciaIntegral && (ocorrenciasDoDia.length > 1 || unicaPeriodoSemHoras);
 
       const escalaEntry = usaEscala ? escalaMap.get(data) : null;
       // Dia anterior à primeira data que a escala realmente cobre: ainda não
