@@ -31,6 +31,7 @@ import cercasRoutes from './routes/cercas.js';
 import mteRoutes from './routes/mte.js';
 import relatorioHorasExtrasRoutes from './routes/relatorioHorasExtras.js';
 import fechamentoRoutes from './routes/fechamentos.js';
+import assistenteRoutes from './routes/assistente.js';
 
 const app = Fastify({
   logger: {
@@ -94,6 +95,7 @@ await app.register(cercasRoutes, { prefix: '/api' });
 await app.register(mteRoutes, { prefix: '/api' });
 await app.register(relatorioHorasExtrasRoutes, { prefix: '/api' });
 await app.register(fechamentoRoutes, { prefix: '/api' });
+await app.register(assistenteRoutes, { prefix: '/api' });
 
 // ─── START ────────────────────────────────────────────────────────────────
 const start = async () => {
